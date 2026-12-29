@@ -1288,17 +1288,15 @@ async function gerarDietaIA(extras = {}) {
               document.getElementById('btn-regenerar-dieta');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Gerando sua dieta...'; }
 
-  const perfil = userData?.perfil || {};
-  const objetivoMap = { hipertrofia: 'ganho de massa muscular', emagrecimento: 'perda de peso', condicionamento: 'condicionamento físico' };
-  const objetivo = objetivoMap[perfil.objetivo] || perfil.objetivo || 'condicionamento';
-  const orcamentoMap = { baixo: 'econômico (até R$30/dia, priorizando arroz, feijão, ovos, frango)', medio: 'moderado (R$30-60/dia)', alto: 'sem restrição de orçamento' };
-  const cozinhaMap = { sim: 'cozinha em casa', parcial: 'às vezes cozinha / usa marmita', nao: 'come fora ou pede comida' };
-
   try {
+    const idToken = await currentUser.getIdToken();
     const response = await fetch('/api/gerar-dieta', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ perfil, extras })
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${idToken}`
+      },
+      body: JSON.stringify({ extras })
     });
 
     const data = await response.json();

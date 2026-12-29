@@ -1,0 +1,126 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // A permissão administrativa vem de custom claims assinadas pelo Firebase
+    // Admin SDK. Um cliente não consegue atribuir essa claim a si próprio.
+    function isAdmin() {
+      return signedIn() && request.auth.token.admin == true;
+    }
+
+    function isSelf(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function isApprovedProfessor() {
+      return signedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'professor'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'aprovado';
+    }
+
+    function validAutonomoCreate(userId) {
+      return isSelf(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.role == 'autonomo'
+        && request.resource.data.keys().hasOnly([
+          'uid', 'name', 'email', 'role', 'perfil', 'treinos', 'createdAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'uid', 'name', 'email', 'role', 'perfil', 'treinos', 'createdAt'
+        ]);
+    }
+
+    function validProfessorCreate(userId) {
+      return isSelf(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.role == 'professor'
+        && request.resource.data.status == 'pendente'
+        && request.resource.data.keys().hasOnly([
+          'uid', 'name', 'email', 'role', 'status', 'createdAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'uid', 'name', 'email', 'role', 'status', 'createdAt'
+        ]);
+    }
+
+    function validStudentCreate(userId) {
+      return isApprovedProfessor()
+        && request.resource.data.uid == userId
+        && request.resource.data.role == 'aluno'
+        && request.resource.data.professorId == request.auth.uid
+        && request.resource.data.keys().hasOnly([
+          'uid', 'name', 'email', 'role', 'professorId', 'treinos', 'createdAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'uid', 'name', 'email', 'role', 'professorId', 'treinos', 'createdAt'
+        ]);
+    }
+
+    match /users/{userId} {
+      // Admin tem acesso administrativo total via custom claim confiável.
+      allow read, write: if isAdmin();
+
+      // Um usuário lê o próprio documento. Professor aprovado lê seus alunos.
+      // Um aluno só pode consultar o documento do professor ao qual está vinculado
+      // (usado pelo login para verificar o status do professor).
+      allow get: if isSelf(userId)
+        || (isApprovedProfessor() && resource.data.professorId == request.auth.uid)
+        || (signedIn()
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.professorId == userId);
+
+      // Listagens: painel do professor (alunos vinculados) e painel admin.
+      allow list: if isApprovedProfessor()
+        && resource.data.professorId == request.auth.uid;
+
+      // Auto-cadastro só pode criar perfil autônomo ou professor pendente.
+      // O navegador nunca pode criar role admin nem criar um aluno para si.
+      allow create: if validAutonomoCreate(userId)
+        || validProfessorCreate(userId)
+        || validStudentCreate(userId);
+
+      // Usuário autônomo pode editar apenas dados funcionais do próprio perfil.
+      // role, uid, email e status ficam fora da lista de campos alteráveis.
+      allow update: if isSelf(userId)
+        && resource.data.role == 'autonomo'
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'perfil', 'treinos', 'nutricao', 'corrida'
+        ]);
+
+      // Aluno só pode atualizar nome e registros pessoais de treino.
+      allow update: if isSelf(userId)
+        && resource.data.role == 'aluno'
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.professorId == resource.data.professorId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'historico', 'cargas'
+        ]);
+
+      // Professor aprovado pode editar apenas treino e nutrição dos próprios alunos.
+      allow update: if isApprovedProfessor()
+        && resource.data.role == 'aluno'
+        && resource.data.professorId == request.auth.uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.professorId == resource.data.professorId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'treinos', 'nutricao'
+        ]);
+
+      // Professor aprovado pode remover somente alunos vinculados a ele.
+      allow delete: if isApprovedProfessor()
+        && resource.data.role == 'aluno'
+        && resource.data.professorId == request.auth.uid;
+    }
+
+    // Limites de uso da API são controlados exclusivamente pelo backend (Admin SDK).
+    // Nenhum cliente pode ler ou modificar esses documentos.
+    match /_apiUsage/{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
